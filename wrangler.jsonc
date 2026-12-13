@@ -10,25 +10,21 @@
 		"nodejs_compat"
 	],
 	"vars": {
-		// Production deploys must also define POLICY_AUD and TEAM_DOMAIN.
-		// TEAM_DOMAIN may be the base Access URL or the full /cdn-cgi/access/certs URL.
-		// The worker now fails closed outside local development if Access is not configured.
-		"DOMAINS": "example.com",
-		"EMAIL_ADDRESSES": []
+		// Only this verified Clerk Google account is authorized to access mailbox data.
+		"CLERK_PUBLISHABLE_KEY": "pk_test_cGVhY2VmdWwtZ29ibGluLTYxMDIuY2xlcmsuYWNjb3VudHMuZGV2JA",
+		"MCP_RESOURCE_URL": "https://agentic-inbox.hellocloud-webdev.workers.dev/mcp",
+		"CLERK_ALLOWED_EMAIL": "hellocloud.webdev@gmail.com",
+		// DATABASE_URL is set as a secret via `wrangler secret put DATABASE_URL` (or in .dev.vars for local dev).
+		"DOMAINS": "neerajsingh.me",
+		"EMAIL_ADDRESSES": [],
+		"ZOHO_SMTP_HOST": "smtp.zoho.in",
+		"ZOHO_SMTP_PORT": "587",
+		"ZOHO_SMTP_USERNAME": "mail@neerajsingh.me",
+		"ZOHO_SMTP_FROM_NAME": "Neeraj Singh"
 	},
-	"send_email": [
-		{
-			"name": "EMAIL",
-			"remote": true
-		}
-	],
-	"r2_buckets": [
-		{
-			"binding": "BUCKET",
-			"bucket_name": "agentic-inbox",
-			"preview_bucket_name": "agentic-inbox"
-		}
-	],
+	"triggers": {
+		"crons": ["*/15 * * * *"]
+	},
 	"ai": {
 		"binding": "AI"
 	},
@@ -41,10 +37,6 @@
 			{
 				"name": "EMAIL_AGENT",
 				"class_name": "EmailAgent"
-			},
-			{
-				"name": "EMAIL_MCP",
-				"class_name": "EmailMCP"
 			}
 		]
 	},
@@ -59,11 +51,20 @@
 			"tag": "v2",
 			"new_sqlite_classes": [
 				"EmailAgent"
-			]
-		},
+				]
+			},
 		{
 			"tag": "v3",
 			"new_sqlite_classes": [
+				"EmailMCP"
+			]
+		},
+		{
+			// EmailMCP was the pre-stateless MCP Durable Object; /mcp is served by
+			// the stateless Streamable HTTP handler only, so the dormant class is
+			// retired to eliminate its duplicate tool registrations.
+			"tag": "v4",
+			"deleted_classes": [
 				"EmailMCP"
 			]
 		}

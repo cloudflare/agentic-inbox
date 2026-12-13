@@ -141,10 +141,10 @@ export default function HomeRoute() {
 
 	return (
 		<div className="min-h-screen bg-kumo-recessed">
-			<div className="mx-auto max-w-2xl px-4 py-8 md:px-6 md:py-16">
-				<div className="mb-8">
+			<div className="mx-auto max-w-4xl px-4 py-8 md:px-8 md:py-12">
+				<div className="mb-8 rounded-2xl border border-[#e7eae3] bg-white/90 p-5 shadow-[0_8px_28px_rgba(31,47,38,0.04)] backdrop-blur-sm md:mb-7 md:p-7">
 					<div className="flex items-center justify-between">
-						<h1 className="text-2xl font-bold text-kumo-default">Mailboxes</h1>
+						<div><p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#668271]">Your workspace</p><h1 className="text-2xl font-semibold tracking-[-0.035em] text-[#202b27] md:text-[28px]">Mailboxes</h1><p className="mt-1.5 max-w-xl text-sm leading-6 text-[#77817b]">All your connected inboxes, together in one calm workspace.</p></div>
 						{!isConfigured && (
 							<Button
 								variant="primary"
@@ -167,23 +167,21 @@ export default function HomeRoute() {
 						<Loader size="lg" />
 					</div>
 				) : accounts.length > 0 ? (
-					<div className="rounded-xl border border-kumo-line bg-kumo-base overflow-hidden">
+					<div className="grid gap-3 sm:grid-cols-2">
 						{accounts.map((account, idx) => (
 							<RouterLink
 								key={account.id}
 								to={`/mailbox/${account.id}`}
-								className={`group flex items-center gap-4 px-5 py-4 no-underline transition-colors hover:bg-kumo-tint ${
-									idx > 0 ? "border-t border-kumo-line" : ""
-								}`}
+								className="group flex min-w-0 items-center gap-4 rounded-2xl border border-[#e7eae3] bg-white px-4 py-4 no-underline shadow-[0_2px_10px_rgba(31,47,38,0.025)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#cbd9ce] hover:shadow-[0_12px_30px_rgba(31,47,38,0.07)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#86a995] md:px-5 md:py-5"
 							>
-								<div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-kumo-fill text-sm font-bold text-kumo-default">
+								<div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#edf4ef] text-sm font-semibold text-[#557c68] ring-1 ring-inset ring-[#dce9df]">
 									{account.name.charAt(0).toUpperCase()}
 								</div>
 								<div className="min-w-0 flex-1">
-									<div className="text-sm font-medium text-kumo-default truncate">
+									<div className="truncate text-sm font-semibold tracking-[-0.01em] text-[#26352d]">
 										{account.name}
 									</div>
-									<div className="text-sm text-kumo-subtle">
+									<div className="mt-0.5 truncate text-xs text-[#87918a]">
 										{account.email}
 									</div>
 								</div>

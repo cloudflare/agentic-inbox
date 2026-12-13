@@ -17,8 +17,10 @@ import {
 	CheckCircleIcon,
 	StopIcon,
 	PencilSimpleIcon,
+	PlusIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import api, { type AgentConversation } from "~/services/api";
 import { useParams } from "react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -61,6 +63,14 @@ const TOOL_LABELS: Record<string, { label: string; icon: React.ReactNode }> = {
 	move_email: {
 		label: "Moving email",
 		icon: <EnvelopeSimpleIcon size={14} weight="bold" />,
+	},
+	load_skill: {
+		label: "Loading skill",
+		icon: <WrenchIcon size={14} weight="bold" />,
+	},
+	save_skill: {
+		label: "Saving skill",
+		icon: <WrenchIcon size={14} weight="bold" />,
 	},
 };
 
@@ -305,12 +315,152 @@ function AgentChatConnected({
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const [inputValue, setInputValue] = useState("");
+	const [activeConversationId, setActiveConversationId] = useState("inbox");
+	const [conversations, setConversations] = useState<AgentConversation[]>([]);
+	const [historySearch, setHistorySearch] = useState("");
+	const [historyLoading, setHistoryLoading] = useState(true);
 	const { startCompose } = useUIStore();
 
-	const agent = useAgent({ agent: "EmailAgent", name: mailboxId });
-	const { messages, sendMessage, status, setMessages, stop } =
-		useAgentChat({ agent });
+	const agentName = activeConversationId === "inbox"
+		? mailboxId
+		: `${mailboxId}::${activeConversationId}`;
+	const activeConversationIdRef = useRef(activeConversationId);
+	activeConversationIdRef.current = activeConversationId;
+	const historySyncSequenceRef = useRef(0);
+	const setMessagesRef = useRef<((messages: UIMessage[]) => void) | null>(null);
+	const agent = useAgent({ agent: "EmailAgent", name: agentName });
+	const syncServerHistory = useCallback((conversationId = activeConversationIdRef.current) => {
+		const sequence = ++historySyncSequenceRef.current;
+		void api.getAgentConversationHistory(mailboxId, conversationId).then(({ messages: storedMessages }) => {
+			if (sequence !== historySyncSequenceRef.current || activeConversationIdRef.current !== conversationId) return;
+			setMessagesRef.current?.(storedMessages);
+		}).catch((historyError) => {
+			console.warn("Could not synchronize durable agent conversation history:", historyError);
+		});
+	}, [mailboxId]);
+	const { messages, sendMessage, status, setMessages, stop, error } =
+		useAgentChat({ agent, onTurnEnd: () => syncServerHistory() });
+	setMessagesRef.current = setMessages;
 	const isStreaming = status === "streaming" || status === "submitted";
+	const safeChatError = error
+		? error.message.replace(/(bearer\\s+)[^\\s]+/gi, "$1[redacted]").slice(0, 280)
+		: null;
+
+	// The cleanup closes over the stop callback for this conversation. When
+	// agentName changes React runs it before the next effect, aborting the old
+	// stream rather than allowing its late chunks to bleed into the new chat.
+	useEffect(() => {
+		const stopThisConversation = stop;
+		return () => {
+			void stopThisConversation().catch((error) => {
+				console.warn("Could not stop the previous conversation stream:", error);
+			});
+		};
+		// stop is intentionally captured per agentName, not re-bound per render.
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [agentName]);
+
+	useEffect(() => {
+		syncServerHistory(activeConversationId);
+	}, [activeConversationId, syncServerHistory]);
+
+	useEffect(() => {
+		let cancelled = false;
+		api.listAgentConversations(mailboxId).then(({ conversations: items }) => {
+			if (cancelled) return;
+			setConversations(items);
+			if (!items.some((item) => item.id === activeConversationId)) {
+				setActiveConversationId(items[0]?.id ?? "inbox");
+			}
+		}).catch((error) => {
+			console.error("Could not load agent chat history:", error);
+		}).finally(() => {
+			if (!cancelled) setHistoryLoading(false);
+		});
+		return () => { cancelled = true; };
+	}, [mailboxId]);
+
+	const currentConversation = conversations.find((item) => item.id === activeConversationId);
+
+	const startNewChat = async () => {
+		try {
+			const conversation = await api.createAgentConversation(mailboxId);
+			setConversations((old) => [conversation, ...old]);
+			setActiveConversationId(conversation.id);
+			setInputValue("");
+		} catch (error) {
+			console.error("Could not create a new chat:", error);
+		}
+	};
+
+	const renameChat = async (conversation: AgentConversation) => {
+		const title = window.prompt("Rename conversation", conversation.title)?.trim();
+		if (!title || title === conversation.title) return;
+		try {
+			const updated = await api.renameAgentConversation(mailboxId, conversation.id, title.slice(0, 80));
+			setConversations((old) => old.map((item) => item.id === conversation.id ? { ...item, ...updated } : item));
+		} catch (error) {
+			window.alert(error instanceof Error ? error.message : "Could not rename conversation.");
+		}
+	};
+
+	const deleteChat = async (conversation: AgentConversation) => {
+		const isInbox = conversation.id === "inbox";
+		if (!window.confirm(isInbox ? "Clear the Inbox assistant chat history?" : `Delete "${conversation.title}" and its messages?`)) return;
+		try {
+			await api.deleteAgentConversation(mailboxId, conversation.id);
+			if (isInbox) {
+				setMessages([]);
+			} else {
+				setConversations((old) => old.filter((item) => item.id !== conversation.id));
+				if (activeConversationId === conversation.id) setActiveConversationId("inbox");
+			}
+		} catch (error) {
+			window.alert(error instanceof Error ? error.message : "Could not delete conversation.");
+		}
+	};
+
+	const clearCurrentChat = async () => {
+		if (!window.confirm("Clear this conversation's messages?")) return;
+		try {
+			await api.clearAgentConversation(mailboxId, activeConversationId);
+			setMessages([]);
+		} catch (error) {
+			window.alert(error instanceof Error ? error.message : "Could not clear conversation.");
+		}
+	};
+
+	const clearAllChats = async () => {
+		if (!window.confirm("Delete all chat history? This clears every conversation, including the Inbox assistant history.")) return;
+		try {
+			await api.deleteAllAgentConversations(mailboxId);
+			setConversations((old) => old.filter((item) => item.id === "inbox"));
+			setActiveConversationId("inbox");
+			setMessages([]);
+		} catch (error) {
+			window.alert(error instanceof Error ? error.message : "Could not clear chat history.");
+		}
+	};
+
+	const sendChatMessage = (text: string) => {
+		const value = text.trim();
+		if (!value || isStreaming) return;
+		sendMessage({ text: value });
+		void (async () => {
+			try {
+				if (currentConversation?.title === "New chat") {
+					const title = value.replace(/\s+/g, " ").slice(0, 56);
+					const updated = await api.renameAgentConversation(mailboxId, activeConversationId, title || "New chat");
+					setConversations((old) => old.map((item) => item.id === activeConversationId ? { ...item, ...updated } : item));
+				} else {
+					await api.touchAgentConversation(mailboxId, activeConversationId);
+					setConversations((old) => old.map((item) => item.id === activeConversationId ? { ...item, updatedAt: new Date().toISOString() } : item));
+				}
+			} catch (error) {
+				console.error("Could not update conversation metadata:", error);
+			}
+		})();
+	};
 
 	useEffect(() => {
 		const el = scrollRef.current;
@@ -325,7 +475,7 @@ function AgentChatConnected({
 		const text = inputValue.trim();
 		if (!text || isStreaming) return;
 		setInputValue("");
-		sendMessage({ text });
+		sendChatMessage(text);
 		if (inputRef.current) inputRef.current.style.height = "auto";
 	};
 
@@ -344,30 +494,41 @@ function AgentChatConnected({
 
 	return (
 		<div className="flex flex-col h-full">
-			{/* Header */}
-			<div className="flex items-center justify-between px-3 py-1.5 border-b border-kumo-line shrink-0">
-				<div className="flex items-center gap-2">
-					<Badge variant="beta">AI</Badge>
-					<span className="text-xs text-kumo-subtle">
-						Email Agent
-					</span>
+			{/* Header and persistent conversation history */}
+			<div className="shrink-0 border-b border-kumo-line px-3 py-2 space-y-2">
+				<div className="flex items-center justify-between gap-2">
+					<div className="flex items-center gap-2 min-w-0">
+						<Badge variant="beta">AI</Badge>
+						<span className="truncate text-xs text-kumo-subtle">Email Agent</span>
+						{isStreaming && <Loader size="sm" />}
+					</div>
+					<Button size="xs" variant="secondary" icon={<PlusIcon size={13} />} onClick={() => void startNewChat()}>New chat</Button>
 				</div>
-				<div className="flex items-center gap-1">
-					{isStreaming && <Loader size="sm" />}
+				<div className="flex items-center gap-2">
+					<div className="relative min-w-0 flex-1">
+						<MagnifyingGlassIcon size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-kumo-subtle" />
+						<input value={historySearch} onChange={(event) => setHistorySearch(event.target.value)} placeholder="Search chats" aria-label="Search chat history" className="w-full rounded-md border border-kumo-line bg-kumo-control py-1.5 pl-7 pr-2 text-xs text-kumo-default placeholder:text-kumo-subtle" />
+					</div>
+					<Button size="xs" variant="ghost" onClick={() => void clearAllChats()}>Clear all</Button>
+				</div>
+				<div className="max-h-28 overflow-y-auto space-y-1" aria-label="Chat history">
+					{historyLoading ? (
+						<p className="px-2 py-1 text-[11px] text-kumo-subtle">Loading conversations…</p>
+					) : conversations.filter((item) => item.title.toLowerCase().includes(historySearch.toLowerCase())).length === 0 ? (
+						<p className="px-2 py-1 text-[11px] text-kumo-subtle">No matching conversations.</p>
+					) : conversations.filter((item) => item.title.toLowerCase().includes(historySearch.toLowerCase())).map((item) => (
+						<div key={item.id} className={`group flex items-center gap-1 rounded-md px-2 py-1 ${activeConversationId === item.id ? "bg-kumo-fill" : "hover:bg-kumo-tint"}`}>
+							<button type="button" onClick={() => setActiveConversationId(item.id)} className="min-w-0 flex-1 truncate text-left text-[11px] text-kumo-default">{item.title}</button>
+							<button type="button" onClick={() => void renameChat(item)} aria-label={`Rename ${item.title}`} className="rounded p-1 text-kumo-subtle opacity-60 hover:bg-kumo-fill hover:text-kumo-default"><PencilSimpleIcon size={12} /></button>
+							<button type="button" onClick={() => void deleteChat(item)} aria-label={item.id === "inbox" ? "Clear Inbox assistant history" : `Delete ${item.title}`} className="rounded p-1 text-kumo-subtle opacity-60 hover:bg-kumo-fill hover:text-kumo-error"><TrashIcon size={12} /></button>
+						</div>
+					))}
+				</div>
+				<div className="flex items-center justify-between gap-2">
+					<span className="truncate text-[10px] text-kumo-subtle">Chat: {currentConversation?.title ?? "Inbox assistant"}</span>
 					{messages.length > 0 && (
-						<Tooltip content="Clear chat" asChild>
-							<Button
-								variant="ghost"
-								shape="square"
-								size="sm"
-								icon={<TrashIcon size={14} />}
-								onClick={() => {
-									if (window.confirm("Clear chat history?")) {
-										setMessages([]);
-									}
-								}}
-								aria-label="Clear chat"
-							/>
+						<Tooltip content="Clear current chat" asChild>
+							<Button variant="ghost" shape="square" size="xs" icon={<TrashIcon size={13} />} onClick={() => void clearCurrentChat()} aria-label="Clear current chat" />
 						</Tooltip>
 					)}
 				</div>
@@ -386,7 +547,7 @@ function AgentChatConnected({
 						</div>
 						<p className="text-xs text-kumo-subtle text-center leading-relaxed px-4">
 							I can read emails, search conversations, and draft
-							replies.
+							replies. You can also teach me reusable workflows and ask me to save them as skills.
 						</p>
 						<div className="flex flex-col gap-1.5 w-full">
 							{suggestedPrompts.map((prompt) => (
@@ -394,7 +555,7 @@ function AgentChatConnected({
 									key={prompt}
 									type="button"
 									onClick={() =>
-										sendMessage({ text: prompt })
+										sendChatMessage(prompt)
 									}
 									className="text-left px-3 py-2 rounded-lg border border-kumo-line text-xs text-kumo-strong hover:bg-kumo-tint hover:border-kumo-fill-hover transition-colors cursor-pointer bg-transparent"
 								>
@@ -468,6 +629,14 @@ function AgentChatConnected({
 						)}
 					</div>
 				)}
+				{error && !isStreaming && (
+					<div role="alert" className="mx-1 mt-3 rounded-lg border border-kumo-error/30 bg-kumo-error/5 px-3 py-2 text-xs text-kumo-error">
+						<p className="font-medium">The AI request failed.</p>
+						<p className="mt-1 break-words">{safeChatError || "The provider ended the response unexpectedly."}</p>
+					<p className="mt-1 text-kumo-subtle">Check Settings → AI Configuration: verify the provider API key, API type, and selected model.</p>
+					<button type="button" className="mt-2 underline" onClick={() => void sendMessage({ text: "Please retry my previous request." })}>Retry</button>
+					</div>
+				)}
 			</div>
 
 			{/* Input */}
@@ -492,7 +661,7 @@ function AgentChatConnected({
 							value={inputValue}
 							onChange={(e) => setInputValue(e.target.value)}
 							onKeyDown={handleKeyDown}
-							placeholder="Ask your email agent..."
+							placeholder="Ask or teach your email agent..."
 							rows={1}
 							aria-label="Chat message input"
 							className="flex-1 resize-none rounded-lg border border-kumo-line bg-kumo-control px-3 py-2 text-xs text-kumo-default placeholder:text-kumo-subtle focus:outline-none focus:ring-1 focus:ring-kumo-ring min-h-[36px] max-h-[100px]"

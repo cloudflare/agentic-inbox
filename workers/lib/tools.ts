@@ -26,8 +26,8 @@ import {
 	buildReferencesChain,
 	buildThreadingHeaders,
 } from "./email-helpers";
-import { verifyDraft } from "./ai";
-import { sendEmail } from "../email-sender";
+import { verifyDraft, verifyDraftDetailed } from "./ai";
+import { sendEmail, SmtpDeliveryError } from "../email-sender";
 import { Folders } from "../../shared/folders";
 import type { Env } from "../types";
 
@@ -36,6 +36,8 @@ type MailboxSearchStub = {
 	searchEmails: (options: {
 		query: string;
 		folder?: string;
+		page?: number;
+		limit?: number;
 	}) => Promise<unknown>;
 };
 
@@ -46,10 +48,22 @@ type RateLimitStub = {
 // ── list_mailboxes ─────────────────────────────────────────────────
 
 export async function toolListMailboxes(env: Env) {
-	return listMailboxes(env.BUCKET);
+	return listMailboxes(env);
 }
 
 // ── list_emails ────────────────────────────────────────────────────
+
+/**
+ * Remove raw_headers from list/search results. Full header blocks (ARC/DKIM
+ * chains) are several KB per email and are never needed for listing —
+ * callers that need them use get_email.
+ */
+function omitRawHeaders<T extends { raw_headers?: unknown }>(emails: T[]): Omit<T, "raw_headers">[] {
+	return emails.map((email) => {
+		const { raw_headers: _rawHeaders, ...rest } = email;
+		return rest;
+	});
+}
 
 export async function toolListEmails(
 	env: Env,
@@ -57,13 +71,14 @@ export async function toolListEmails(
 	params: { folder: string; limit: number; page: number },
 ) {
 	const stub = getMailboxStub(env, mailboxId);
-	return stub.getEmails({
+	const result = await stub.getEmails({
 		folder: params.folder,
 		limit: params.limit,
 		page: params.page,
 		sortColumn: "date",
 		sortDirection: "DESC",
 	});
+	return omitRawHeaders(result);
 }
 
 // ── get_email ──────────────────────────────────────────────────────
@@ -95,13 +110,36 @@ export async function toolGetThread(
 export async function toolSearchEmails(
 	env: Env,
 	mailboxId: string,
-	params: { query: string; folder?: string },
+	params: { query: string; folder?: string; page?: number; limit?: number },
 ) {
 	const stub = getMailboxStub(env, mailboxId);
-	return (stub as unknown as MailboxSearchStub).searchEmails({
+	const result = (await (stub as unknown as MailboxSearchStub).searchEmails({
 		query: params.query,
 		folder: params.folder,
-	});
+		page: params.page,
+		limit: params.limit,
+	})) as Array<{ raw_headers?: unknown }>;
+	return omitRawHeaders(result);
+}
+
+// ── count_emails ───────────────────────────────────────────────────
+
+/**
+ * Count emails in a folder, or matching a search query when one is given.
+ * Lets MCP callers plan pagination for list_emails/search_emails without
+ * fetching rows.
+ */
+export async function toolCountEmails(
+	env: Env,
+	mailboxId: string,
+	params: { folder?: string; query?: string },
+) {
+	const stub = getMailboxStub(env, mailboxId);
+	const total = params.query
+		? await (stub as unknown as { countSearchResults: (options: { query: string; folder?: string }) => Promise<number> })
+			.countSearchResults({ query: params.query, folder: params.folder })
+		: await stub.countEmails({ folder: params.folder });
+	return { total };
 }
 
 // ── draft_reply ────────────────────────────────────────────────────
@@ -128,19 +166,21 @@ export async function toolDraftReply(
 		runVerifyDraft?: boolean;
 	},
 ): Promise<
-	| { status: "draft_saved"; draftId: string; message: string; draft: Record<string, string> }
+	| { status: "draft_saved"; draftId: string; message: string; warning?: string; draft: Record<string, string> }
 	| { error: string }
 > {
 	const stub = getMailboxStub(env, mailboxId);
 
-	// Verify/sanitize if requested
+	// Verify/sanitize if requested. Drafts are human-reviewed before sending
+	// and send_* re-verifies, so a verifier outage must not block saving.
 	let processedBody = params.body.trim();
+	let verifierWarning: string | undefined;
 	if (params.runVerifyDraft) {
-		const sanitized = await verifyDraft(env.AI, processedBody);
-		if (!sanitized) {
-			return { error: "Draft verification failed — body could not be verified. Please try again." };
+		const verification = await verifyDraftDetailed(env, processedBody, { fallbackToOriginalOnFailure: true });
+		processedBody = verification.body;
+		if (!verification.verified) {
+			verifierWarning = "Draft body could not be AI-verified and was saved unverified. It will be verified again if sent.";
 		}
-		processedBody = sanitized;
 	}
 
 	// Convert plain text to HTML if needed
@@ -184,6 +224,7 @@ export async function toolDraftReply(
 		status: "draft_saved",
 		draftId,
 		message: "Draft saved to Drafts folder. Review it and confirm to send.",
+		...(verifierWarning ? { warning: verifierWarning } : {}),
 		draft: {
 			originalEmailId: params.originalEmailId,
 			to: params.to,
@@ -210,18 +251,21 @@ export async function toolDraftEmail(
 		thread_id?: string;
 	},
 ): Promise<
-	| { status: string; draftId: string; threadId?: string; message: string; draft?: Record<string, string> }
+	| { status: string; draftId: string; threadId?: string; message: string; warning?: string; draft?: Record<string, string> }
 	| { error: string }
 > {
 	const stub = getMailboxStub(env, mailboxId);
 
 	let processedBody = params.body.trim();
+	let verifierWarning: string | undefined;
 	if (params.runVerifyDraft) {
-		const sanitized = await verifyDraft(env.AI, processedBody);
-		if (!sanitized) {
-			return { error: "Draft verification failed — body could not be verified. Please try again." };
+		// Drafts are human-reviewed before sending and send_* re-verifies,
+		// so a verifier outage must not block saving.
+		const verification = await verifyDraftDetailed(env, processedBody, { fallbackToOriginalOnFailure: true });
+		processedBody = verification.body;
+		if (!verification.verified) {
+			verifierWarning = "Draft body could not be AI-verified and was saved unverified. It will be verified again if sent.";
 		}
-		processedBody = sanitized;
 	}
 
 	if (params.isPlainText) {
@@ -261,6 +305,7 @@ export async function toolDraftEmail(
 		draftId,
 		threadId: resolvedThreadId,
 		message: "Draft saved to Drafts folder. Review it and confirm to send.",
+		...(verifierWarning ? { warning: verifierWarning } : {}),
 		draft: {
 			to: params.to,
 			subject: params.subject,
@@ -281,7 +326,7 @@ export async function toolUpdateDraft(
 		bodyHtml?: string;
 	},
 ): Promise<
-	| { status: string; newDraftId: string; oldDraftId: string; message: string }
+	| { status: string; draftId: string; message: string }
 	| { error: string }
 > {
 	const stub = getMailboxStub(env, mailboxId);
@@ -291,36 +336,31 @@ export async function toolUpdateDraft(
 		return { error: "Draft not found" };
 	}
 
-	// Verify the body BEFORE deleting the old draft to prevent data loss
-	const newDraftId = crypto.randomUUID();
+	// Verify the body BEFORE writing so a verifier failure leaves the
+	// existing draft untouched.
 	const rawBody = params.bodyHtml ?? oldDraft.body ?? "";
-	const verifiedBody = await verifyDraft(env.AI, rawBody);
+	const verifiedBody = await verifyDraft(env, rawBody);
 
 	if (!verifiedBody) {
 		return { error: "Draft verification failed — keeping existing draft unchanged. Please try again." };
 	}
 
-	await stub.deleteEmail(params.draftId);
-	await stub.createEmail(
-		Folders.DRAFT,
-		{
-			id: newDraftId,
-			subject: params.subject ?? oldDraft.subject,
-			sender: mailboxId.toLowerCase(),
-			recipient: (params.to ?? oldDraft.recipient).toLowerCase(),
-			date: new Date().toISOString(),
-			body: verifiedBody,
-			in_reply_to: oldDraft.in_reply_to || null,
-			email_references: oldDraft.email_references || null,
-			thread_id: oldDraft.thread_id || newDraftId,
-		},
-		[],
-	);
+	// Update in place so the draft keeps a stable ID. Callers (agents and
+	// the composer UI) hold on to the draft ID across edits; replacing the
+	// row with a fresh UUID used to orphan that reference.
+	const updated = (await stub.updateEmail(params.draftId, {
+		subject: params.subject ?? oldDraft.subject,
+		body: verifiedBody,
+		recipient: (params.to ?? oldDraft.recipient).toLowerCase(),
+	})) as EmailFull | null;
+
+	if (!updated) {
+		return { error: "Draft not found" };
+	}
 
 	return {
 		status: "draft_updated",
-		newDraftId,
-		oldDraftId: params.draftId,
+		draftId: params.draftId,
 		message: "Draft updated in Drafts folder.",
 	};
 }
@@ -334,7 +374,12 @@ export async function toolMarkEmailRead(
 	read: boolean,
 ) {
 	const stub = getMailboxStub(env, mailboxId);
-	await stub.updateEmail(emailId, { read });
+	// The DO returns the updated email, or null when the ID does not exist.
+	// Reporting success for a missing email used to make this a silent no-op.
+	const updated = await stub.updateEmail(emailId, { read });
+	if (!updated) {
+		return { error: "Email not found", emailId };
+	}
 	return { status: "updated", emailId, read };
 }
 
@@ -347,11 +392,17 @@ export async function toolMoveEmail(
 	folderId: string,
 ) {
 	const stub = getMailboxStub(env, mailboxId);
+	// Distinguish a missing email from a missing target folder: the DO's
+	// UPDATE matches zero rows for a nonexistent ID and used to report success.
+	const email = await stub.getEmail(emailId);
+	if (!email) {
+		return { error: "Email not found", emailId };
+	}
 	const success = await stub.moveEmail(emailId, folderId);
 	if (success) {
 		return { status: "moved", emailId, folder: folderId };
 	}
-	return { error: "Failed to move email" };
+	return { error: "Failed to move email", emailId, folderId };
 }
 
 // ── discard_draft ──────────────────────────────────────────────────
@@ -400,7 +451,7 @@ export async function toolSendReply(
 		bodyHtml: string;
 	},
 ): Promise<
-	| { status: "sent"; messageId: string; message: string }
+	| { status: "sent"; messageId: string; message: string; warning?: string }
 	| { error: string }
 > {
 	const stub = getMailboxStub(env, mailboxId);
@@ -421,11 +472,19 @@ export async function toolSendReply(
 	if (!fromDomain) throw new Error("Invalid mailbox email address");
 	const { messageId, outgoingMessageId } = generateMessageId(fromDomain);
 
-	// Verify and append quoted original message
-	const sanitizedBody = await verifyDraft(env.AI, params.bodyHtml);
-	if (!sanitizedBody) {
-		return { error: "Draft verification failed — refusing to send unverified content. Please try again." };
+	// Verify the reply. If the AI verifier is unavailable, preserve the
+	// explicitly approved body rather than silently blocking SMTP delivery.
+	// The verifier is a content-quality check, not the mailbox authorization gate.
+	const verification = await verifyDraftDetailed(env, params.bodyHtml, {
+		fallbackToOriginalOnFailure: true,
+	});
+	const sanitizedBody = verification.body;
+	if (!sanitizedBody.trim()) {
+		return { error: "Cannot send an empty email body." };
 	}
+	const verificationWarning = verification.verified
+		? undefined
+		: "AI draft verification was unavailable; the original body was sent unchanged. Check the configured verifier model/provider.";
 	const quotedBlock = buildQuotedReplyBlock({
 		date: originalEmail.date,
 		sender: originalEmail.sender || params.to,
@@ -434,37 +493,51 @@ export async function toolSendReply(
 	const fullBodyHtml = sanitizedBody + quotedBlock;
 
 	try {
-		await sendEmail(env.EMAIL, {
+		await sendEmail(env, {
 			to: params.to,
 			from: mailboxId,
 			subject: params.subject,
 			html: fullBodyHtml,
-			headers: buildThreadingHeaders(originalMsgId, references),
+			headers: {
+				"Message-ID": "<" + outgoingMessageId + ">",
+				...buildThreadingHeaders(originalMsgId, references),
+			},
 		});
 	} catch (e) {
 		console.error("Email send failed:", (e as Error).message);
-		return { error: `Failed to send reply: ${(e as Error).message}` };
+		if (e instanceof SmtpDeliveryError && e.outcome === "unknown") return { error: e.message };
+		return { error: `Failed to send reply before submission: ${(e as Error).message}` };
 	}
 
-	await stub.createEmail(
-		Folders.SENT,
-		{
-			id: messageId,
-			subject: params.subject,
-			sender: mailboxId.toLowerCase(),
-			recipient: params.to.toLowerCase(),
-			date: new Date().toISOString(),
-			body: fullBodyHtml,
-			in_reply_to: originalMsgId,
-			email_references:
-				references.length > 0 ? JSON.stringify(references) : null,
-			thread_id: threadId,
-			message_id: outgoingMessageId,
-		},
-		[],
-	);
+	try {
+		await stub.createEmail(
+			Folders.SENT,
+			{
+				id: messageId,
+				subject: params.subject,
+				sender: mailboxId.toLowerCase(),
+				recipient: params.to.toLowerCase(),
+				date: new Date().toISOString(),
+				body: fullBodyHtml,
+				in_reply_to: originalMsgId,
+				email_references:
+					references.length > 0 ? JSON.stringify(references) : null,
+				thread_id: threadId,
+				message_id: outgoingMessageId,
+			},
+			[],
+		);
+	} catch (e) {
+		console.error("Zoho accepted agent reply but Sent copy could not be saved:", e instanceof Error ? e.message : String(e));
+		return {
+			status: "sent",
+			messageId,
+			message: `Reply sent to ${params.to}`,
+			warning: [verificationWarning, "Zoho accepted the reply, but Agentic Inbox could not save its Sent copy. Do not resend."].filter(Boolean).join(" "),
+		};
+	}
 
-	return { status: "sent", messageId, message: `Reply sent to ${params.to}` };
+	return { status: "sent", messageId, message: `Reply sent to ${params.to}`, ...(verificationWarning ? { warning: verificationWarning } : {}) };
 }
 
 // ── send_email ─────────────────────────────────────────────────────
@@ -478,7 +551,7 @@ export async function toolSendEmail(
 		bodyHtml: string;
 	},
 ): Promise<
-	| { status: "sent"; messageId: string; message: string }
+	| { status: "sent"; messageId: string; message: string; warning?: string }
 	| { error: string }
 > {
 	const stub = getMailboxStub(env, mailboxId);
@@ -493,39 +566,60 @@ export async function toolSendEmail(
 	if (!fromDomain) throw new Error("Invalid mailbox email address");
 	const { messageId, outgoingMessageId } = generateMessageId(fromDomain);
 
-	const sanitizedBody = await verifyDraft(env.AI, params.bodyHtml);
-	if (!sanitizedBody) {
-		return { error: "Draft verification failed — refusing to send unverified content. Please try again." };
+	// Keep verification fail-closed for malformed/empty content, but do not
+	// make SMTP availability depend on the optional AI proofreader. A human-
+	// initiated send is already gated by mailbox permissions and rate limits.
+	const verification = await verifyDraftDetailed(env, params.bodyHtml, {
+		fallbackToOriginalOnFailure: true,
+	});
+	const sanitizedBody = verification.body;
+	if (!sanitizedBody.trim()) {
+		return { error: "Cannot send an empty email body." };
 	}
+	const verificationWarning = verification.verified
+		? undefined
+		: "AI draft verification was unavailable; the original body was sent unchanged. Check the configured verifier model/provider.";
 
 	try {
-		await sendEmail(env.EMAIL, {
+		await sendEmail(env, {
 			to: params.to,
 			from: mailboxId,
 			subject: params.subject,
 			html: sanitizedBody,
+			headers: { "Message-ID": "<" + outgoingMessageId + ">" },
 		});
 	} catch (e) {
 		console.error("Email send failed:", (e as Error).message);
-		return { error: `Failed to send email: ${(e as Error).message}` };
+		if (e instanceof SmtpDeliveryError && e.outcome === "unknown") return { error: e.message };
+		return { error: `Failed to send email before submission: ${(e as Error).message}` };
 	}
 
-	await stub.createEmail(
-		Folders.SENT,
-		{
-			id: messageId,
-			subject: params.subject,
-			sender: mailboxId.toLowerCase(),
-			recipient: params.to.toLowerCase(),
-			date: new Date().toISOString(),
-			body: sanitizedBody,
-			in_reply_to: null,
-			email_references: null,
-			thread_id: messageId,
-			message_id: outgoingMessageId,
-		},
-		[],
-	);
+	try {
+		await stub.createEmail(
+			Folders.SENT,
+			{
+				id: messageId,
+				subject: params.subject,
+				sender: mailboxId.toLowerCase(),
+				recipient: params.to.toLowerCase(),
+				date: new Date().toISOString(),
+				body: sanitizedBody,
+				in_reply_to: null,
+				email_references: null,
+				thread_id: messageId,
+				message_id: outgoingMessageId,
+			},
+			[],
+		);
+	} catch (e) {
+		console.error("Zoho accepted agent email but Sent copy could not be saved:", e instanceof Error ? e.message : String(e));
+		return {
+			status: "sent",
+			messageId,
+			message: `Email sent to ${params.to}`,
+			warning: [verificationWarning, "Zoho accepted the email, but Agentic Inbox could not save its Sent copy. Do not resend."].filter(Boolean).join(" "),
+		};
+	}
 
-	return { status: "sent", messageId, message: `Email sent to ${params.to}` };
+	return { status: "sent", messageId, message: `Email sent to ${params.to}`, ...(verificationWarning ? { warning: verificationWarning } : {}) };
 }

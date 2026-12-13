@@ -3,6 +3,7 @@
 //     https://opensource.org/licenses/Apache-2.0
 
 import type { Email, Folder, Mailbox } from "~/types";
+import type { UIMessage } from "ai";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -92,12 +93,62 @@ interface EmailListResponse {
 	totalCount: number;
 }
 
+export interface LlmProviderSettings { id:string; name:string; kind:"openai-compatible"|"openai-responses"|"openai-chat-completions"|"anthropic"; baseUrl:string; models:string[]; hasKey:boolean; apiKey?:string }
+export interface LlmRoleTarget { providerId:string; model:string }
+export interface AgentSkillResource { path:string; content:string; mediaType?:string }
+export interface AgentSkillSettings {
+ id:string; name:string; description:string; instructions:string; enabled:boolean; mode:"always"|"on-demand";
+ resources?:AgentSkillResource[]; manifest?:Record<string,unknown>; source?:string;
+}
+export interface AiSettings {
+ config:{providers:LlmProviderSettings[];routing:{chat:LlmRoleTarget;draft:LlmRoleTarget;verifier:LlmRoleTarget;scanner:LlmRoleTarget};fallbacks?:Partial<Record<"chat"|"draft"|"verifier"|"scanner",LlmRoleTarget[]>>;fallbackToWorkersAi:boolean};
+ skills:AgentSkillSettings[];
+}
+export interface AgentConversation {
+	id: string;
+	title: string;
+	createdAt: string;
+	updatedAt: string;
+}
+export interface McpApiKeyMetadata {
+	id: string;
+	label: string;
+	createdAt: string;
+	lastUsedAt: string | null;
+	revokedAt: string | null;
+	status: "active" | "revoked";
+	mailboxIds: string[];
+}
+
 // ---------- API client ----------
 
 const api = {
+	// AI providers and agent skills
+	getAiSettings: () => get<AiSettings>("/api/v1/ai/config"),
+	saveAiConfig: (config: AiSettings["config"]) => put<AiSettings["config"]>("/api/v1/ai/config", config),
+	fetchProviderModels: (input:{kind:"openai-compatible"|"openai-responses"|"openai-chat-completions"|"anthropic";baseUrl:string;apiKey:string}) => post<{models:string[]}>("/api/v1/ai/models/fetch",input),
+	testAiProvider: (input:{providerId:string;model:string}) => post<{ok:boolean;response?:string;error?:string}>("/api/v1/ai/test",input),
+	saveAgentSkills: (skills:AgentSkillSettings[]) => put<{skills:AgentSkillSettings[]}>("/api/v1/ai/skills",skills),
+
+	// MCP API-key management. The returned secret is shown only at creation/regeneration.
+	listMcpKeys: () => get<{ keys: McpApiKeyMetadata[] }>("/api/v1/mcp/keys"),
+	createMcpKey: (label: string, mailboxIds: string[]) => post<{ key: string; keyInfo: McpApiKeyMetadata }>("/api/v1/mcp/keys", { label, mailboxIds }),
+	regenerateMcpKey: (id: string) => post<{ key: string; keyInfo: McpApiKeyMetadata }>(`/api/v1/mcp/keys/${encodeURIComponent(id)}/regenerate`),
+	revokeMcpKey: (id: string) => del<void>(`/api/v1/mcp/keys/${encodeURIComponent(id)}`),
+
+	// Agent conversations
+	listAgentConversations: (mailboxId: string) => get<{ conversations: AgentConversation[] }>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/agent/conversations`),
+	getAgentConversationHistory: (mailboxId: string, id: string) => get<{ messages: UIMessage[] }>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/agent/conversations/${encodeURIComponent(id)}/history`),
+	createAgentConversation: (mailboxId: string, title?: string) => post<AgentConversation>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/agent/conversations`, title ? { title } : {}),
+	renameAgentConversation: (mailboxId: string, id: string, title: string) => put<AgentConversation>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/agent/conversations/${encodeURIComponent(id)}`, { title }),
+	touchAgentConversation: (mailboxId: string, id: string) => post<void>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/agent/conversations/${encodeURIComponent(id)}/touch`),
+	clearAgentConversation: (mailboxId: string, id: string) => post<void>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/agent/conversations/${encodeURIComponent(id)}/clear`),
+	deleteAgentConversation: (mailboxId: string, id: string) => del<void>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/agent/conversations/${encodeURIComponent(id)}`),
+	deleteAllAgentConversations: (mailboxId: string) => del<{ ok: boolean; deleted: number }>(`/api/v1/mailboxes/${encodeURIComponent(mailboxId)}/agent/conversations`),
+
 	// Config
 	getConfig: () =>
-		get<{ domains: string[]; emailAddresses: string[] }>("/api/v1/config"),
+		get<{ domains: string[]; emailAddresses: string[]; notificationEmail: string }>("/api/v1/config"),
 
 	// Mailboxes
 	listMailboxes: () => get<Mailbox[]>("/api/v1/mailboxes"),
