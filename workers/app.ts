@@ -111,17 +111,20 @@ app.all("*", (c) => {
 export default {
 	fetch: app.fetch,
 	async email(
-		event: { raw: ReadableStream; rawSize: number },
+		event: { raw: ReadableStream; rawSize: number; to: string; forward(to: string): Promise<void> },
 		env: Env,
 		ctx: ExecutionContext,
 	) {
+		// FORWARD_UNKNOWN (optional, a verified Email Routing destination) gets mail for addresses
+		// without a mailbox and mail that failed to store, so a catch-all rule never loses mail.
+		let stored = false;
 		try {
-			await receiveEmail(event, env, ctx);
+			stored = await receiveEmail(event, env, ctx);
 		} catch (e) {
 			console.error("Failed to process incoming email:", (e as Error).message, (e as Error).stack);
-			// Re-throw so Cloudflare's email routing can retry delivery or bounce the message.
-			// Swallowing the error would silently drop the email.
-			throw e;
+			// Re-throw when there is no fallback so Email Routing retries or bounces instead of dropping.
+			if (!env.FORWARD_UNKNOWN) throw e;
 		}
+		if (!stored && env.FORWARD_UNKNOWN) await event.forward(env.FORWARD_UNKNOWN);
 	},
 };
