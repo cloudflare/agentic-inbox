@@ -106,15 +106,18 @@ app.post("/api/v1/mailboxes", async (c) => {
 	if (allowedAddresses.length > 0 && !allowedAddresses.map((a) => a.toLowerCase()).includes(email)) {
 		return c.json({ error: "Mailbox creation is restricted to configured EMAIL_ADDRESSES" }, 403);
 	}
-	const key = `mailboxes/${email}.json`;
-	if (await c.env.BUCKET.head(key)) return c.json({ error: "Mailbox already exists" }, 409);
-	const defaultSettings = { fromName: name, forwarding: { enabled: false, email: "" }, signature: { enabled: false, text: "" }, autoReply: { enabled: false, subject: "", message: "" } };
-	const finalSettings = { ...defaultSettings, ...settings };
-	await c.env.BUCKET.put(key, JSON.stringify(finalSettings));
-	const stub = c.env.MAILBOX.get(c.env.MAILBOX.idFromName(email));
-	await stub.getFolders();
+	if (await c.env.BUCKET.head(`mailboxes/${email}.json`)) return c.json({ error: "Mailbox already exists" }, 409);
+	const finalSettings = await createMailbox(c.env, email, name, settings);
 	return c.json({ id: email, email, name, settings: finalSettings }, 201);
 });
+
+async function createMailbox(env: Env, email: string, name: string, settings?: object) {
+	const defaultSettings = { fromName: name, forwarding: { enabled: false, email: "" }, signature: { enabled: false, text: "" }, autoReply: { enabled: false, subject: "", message: "" } };
+	const finalSettings = { ...defaultSettings, ...settings };
+	await env.BUCKET.put(`mailboxes/${email}.json`, JSON.stringify(finalSettings));
+	await env.MAILBOX.get(env.MAILBOX.idFromName(email)).getFolders();
+	return finalSettings;
+}
 
 app.get("/api/v1/mailboxes/:mailboxId", async (c) => {
 	const mailboxId = c.req.param("mailboxId")!;
@@ -345,7 +348,8 @@ async function streamToArrayBuffer(stream: ReadableStream, streamSize: number) {
 	return result;
 }
 
-async function receiveEmail(event: { raw: ReadableStream; rawSize: number }, env: Env, ctx: ExecutionContext) {
+/** Stores the email in its mailbox. Returns false when no mailbox exists for the recipient. */
+async function receiveEmail(event: { raw: ReadableStream; rawSize: number; to?: string }, env: Env, ctx: ExecutionContext): Promise<boolean> {
 	const rawEmail = await streamToArrayBuffer(event.raw, event.rawSize);
 	const parsedEmail = await new PostalMime().parse(rawEmail);
 
@@ -359,12 +363,22 @@ async function receiveEmail(event: { raw: ReadableStream; rawSize: number }, env
 	let mailboxId: string | undefined;
 	if (allowedAddresses.length > 0) {
 		mailboxId = allRecipients.find((addr) => allowedAddresses.includes(addr));
-		if (!mailboxId) { console.log(`Ignoring email: no recipient matches EMAIL_ADDRESSES.`); return; }
-	} else { mailboxId = allRecipients[0]; }
+		if (!mailboxId) { console.log(`Ignoring email: no recipient matches EMAIL_ADDRESSES.`); return false; }
+	} else {
+		// Envelope recipient first: one invocation per recipient, and Bcc/list mail has no matching To header.
+		mailboxId = event.to?.toLowerCase() || allRecipients[0];
+	}
 	if (!mailboxId) throw new Error("received email with no valid recipient address");
 
 	const messageId = crypto.randomUUID();
-	if (!(await env.BUCKET.head(`mailboxes/${mailboxId}.json`))) { console.log(`Ignoring email for ${mailboxId}: mailbox does not exist`); return; }
+	if (!(await env.BUCKET.head(`mailboxes/${mailboxId}.json`))) {
+		// Any address on a configured domain gets its mailbox on first mail, so agents can sign up with a new address
+		// and read the reply without creating the mailbox first. Other domains still return false (FORWARD_UNKNOWN).
+		const [local, domain] = mailboxId.split("@");
+		const domains = (env.DOMAINS || "").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
+		if (!local || !domains.includes(domain)) { console.log(`No mailbox for ${mailboxId}`); return false; }
+		await createMailbox(env, mailboxId, local);
+	}
 
 	const stub = env.MAILBOX.get(env.MAILBOX.idFromName(mailboxId));
 
@@ -407,6 +421,21 @@ async function receiveEmail(event: { raw: ReadableStream; rawSize: number }, env
 		method: "POST", headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ mailboxId, emailId: messageId, sender: (parsedEmail.from?.address || "").toLowerCase(), subject: parsedEmail.subject || "", threadId }),
 	})).catch((e) => console.error("Auto-draft trigger failed:", (e as Error).message)));
+	return true;
 }
+
+// Unknown API paths answer JSON, not the SPA shell, so a client (or an agent) sees it guessed wrong and where to go.
+app.all("/api/*", (c) => c.json({
+	error: "Not found",
+	endpoints: [
+		"GET /api/v1/mailboxes",
+		"POST /api/v1/mailboxes {email,name}",
+		"GET /api/v1/mailboxes/:email/emails?folder=inbox|sent|draft|archive|trash",
+		"GET /api/v1/mailboxes/:email/emails/:id",
+		"GET /api/v1/mailboxes/:email/search?query=&from=&subject=",
+		"POST /api/v1/mailboxes/:email/emails {to,from,subject,text,html}",
+		"MCP: /mcp",
+	],
+}, 404));
 
 export { app, receiveEmail };
