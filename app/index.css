@@ -2,8 +2,52 @@
 @import "@cloudflare/kumo/styles/tailwind";
 @import "tailwindcss";
 
+:root {
+  color-scheme: light;
+  background: #f6f7fb;
+}
+
+html,
 body {
+  min-height: 100%;
   margin: 0;
+  background: #f6f7fb;
+}
+
+body {
+  color: #202b3c;
+  font-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-optical-sizing: auto;
+  font-kerning: normal;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #d8dee8 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #d8dee8;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 /* TipTap list styles */
@@ -24,4 +68,149 @@ body {
 .ProseMirror li {
   margin-top: 0.25em;
   margin-bottom: 0.25em;
+}
+
+
+/* Mobile interaction polish */
+button,
+[role="button"] {
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (max-width: 767px) {
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+
+  * {
+    scrollbar-width: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+
+/* Legacy root profile bar was removed; keep cached shells from showing it. */
+body header.flex.items-center.justify-end.border-b.border-kumo-line.bg-kumo-base.px-4.py-2 {
+  display: none !important;
+}
+
+
+/* --------------------------------------------------------------------------
+   Agentic Inbox — product-wide visual foundation
+   Warm, quiet surfaces; restrained sage accents; accessible interaction states.
+   -------------------------------------------------------------------------- */
+:root {
+  color-scheme: light;
+  --ai-canvas: #f5f6f2;
+  --ai-surface: #ffffff;
+  --ai-surface-soft: #fafbf8;
+  --ai-line: #e7eae3;
+  --ai-line-strong: #d9ded4;
+  --ai-ink: #202b27;
+  --ai-muted: #77817b;
+  --ai-accent: #557c68;
+  --ai-accent-soft: #edf4ef;
+  --ai-focus: #86a995;
+  --ai-radius-card: 16px;
+  --ai-shadow-soft: 0 8px 28px rgb(31 47 38 / 5%);
+  --ai-shadow-popover: 0 18px 48px rgb(31 47 38 / 12%);
+}
+
+html,
+body {
+  background: var(--ai-canvas);
+  color: var(--ai-ink);
+}
+
+body {
+  letter-spacing: -0.008em;
+}
+
+::selection {
+  color: #20392b;
+  background: #dcebe0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ai-focus);
+  outline-offset: 2px;
+}
+
+button,
+[role="button"],
+a,
+input,
+textarea,
+select {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+input,
+textarea,
+select {
+  accent-color: var(--ai-accent);
+}
+
+/* Consistent, low-noise scrollbars across the mail list and AI workspace. */
+* {
+  scrollbar-color: #cfd7cf transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #cfd7cf;
+}
+
+/* Avoid motion for users who explicitly request reduced animation. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Keep phone layouts usable around notches and gesture bars. */
+@supports (padding: max(0px)) {
+  @media (max-width: 767px) {
+    body {
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+  }
+}
+
+/* Subtle surfaces for common Kumo panels without overriding component states. */
+[data-slot="dialog"],
+[role="dialog"] {
+  border-color: var(--ai-line);
+}
+
+@media (max-width: 767px) {
+  button,
+  [role="button"] {
+    min-height: 36px;
+  }
+
+  input,
+  textarea,
+  select {
+    scroll-margin-bottom: 6rem;
+  }
 }

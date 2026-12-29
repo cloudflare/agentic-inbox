@@ -11,19 +11,40 @@ import {
 	TooltipProvider,
 } from "@cloudflare/kumo";
 import { WarningIcon } from "@phosphor-icons/react";
+import { ClerkProvider, useAuth } from "@clerk/react-router";
+import { clerkMiddleware, rootAuthLoader } from "@clerk/react-router/server";
 import { MutationCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { forwardRef, useState } from "react";
 import {
 	isRouteErrorResponse,
 	Links,
 	Meta,
+	Navigate,
 	Outlet,
 	Link as RouterLink,
+	useLocation,
 	Scripts,
 	ScrollRestoration,
 } from "react-router";
 import { ApiError } from "~/services/api";
+import type { Route } from "./+types/root";
 import "./index.css";
+
+type ClerkWorkerGlobals = typeof globalThis & {
+	CLERK_PUBLISHABLE_KEY?: string;
+};
+
+const clerkWorkerGlobals = globalThis as ClerkWorkerGlobals;
+
+export const middleware: Route.MiddlewareFunction[] = [clerkMiddleware()];
+
+export function loader(args: Route.LoaderArgs) {
+	return rootAuthLoader(args, () => ({
+		// React Router v7 middleware uses a RouterContextProvider. Read the
+		// client-safe key from the Worker runtime fallback populated in workers/app.ts.
+		clerkPublishableKey: clerkWorkerGlobals.CLERK_PUBLISHABLE_KEY || "",
+	}));
+}
 
 function makeQueryClient() {
 	return new QueryClient({
@@ -63,6 +84,22 @@ function getQueryClient() {
 	return browserQueryClient;
 }
 
+function AuthenticatedOutlet() {
+	const { isLoaded, isSignedIn } = useAuth();
+	const location = useLocation();
+	const isSignInRoute = location.pathname === "/sign-in" || location.pathname.startsWith("/sign-in/");
+
+	if (isSignInRoute) return <Outlet />;
+	if (!isLoaded) {
+		return <div className="flex min-h-screen items-center justify-center"><Loader size="lg" /></div>;
+	}
+	if (!isSignedIn) {
+		const returnTo = location.pathname + location.search;
+		return <Navigate to={`/sign-in?redirect_url=${encodeURIComponent(returnTo)}`} replace />;
+	}
+	return <Outlet />;
+}
+
 const KumoLink = forwardRef<
 	HTMLAnchorElement,
 	React.AnchorHTMLAttributes<HTMLAnchorElement> & { href?: string }
@@ -80,6 +117,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
 		<html lang="en">
 			<head>
 				<meta charSet="UTF-8" />
+				<link rel="preconnect" href="https://fonts.googleapis.com" />
+				<link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+				<link
+					href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+					rel="stylesheet"
+				/>
 				<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 				<link
 					rel="icon"
@@ -87,7 +130,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 					href="/favicon.ico"
 					sizes="48x48 32x32 16x16"
 				/>
-				<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+				<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 				<title>Agentic Inbox</title>
 				<Meta />
 				<Links />
@@ -109,24 +152,35 @@ export function HydrateFallback() {
 	);
 }
 
-export default function App() {
-	// Use useState to ensure each SSR request gets a fresh client while the
-	// browser reuses the same singleton across navigations.
+export default function App({ loaderData }: Route.ComponentProps) {
 	const [queryClient] = useState(getQueryClient);
+	const { clerkPublishableKey } = loaderData;
+
+	if (!clerkPublishableKey) {
+		return (
+			<div className="mx-auto flex min-h-screen max-w-xl flex-col items-center justify-center gap-3 px-6 text-center">
+				<h1 className="text-xl font-semibold">Authentication is not configured</h1>
+				<p className="text-sm text-kumo-subtle">Set CLERK_PUBLISHABLE_KEY in your Cloudflare Worker environment to enable Google sign-in.</p>
+			</div>
+		);
+	}
+
 	return (
-		<QueryClientProvider client={queryClient}>
-			<LinkProvider component={KumoLink}>
-				<TooltipProvider>
-					<Toasty>
-						<Outlet />
-					</Toasty>
-				</TooltipProvider>
-			</LinkProvider>
-		</QueryClientProvider>
+		<ClerkProvider publishableKey={clerkPublishableKey} loaderData={loaderData}>
+			<QueryClientProvider client={queryClient}>
+				<LinkProvider component={KumoLink}>
+					<TooltipProvider>
+						<Toasty><AuthenticatedOutlet /></Toasty>
+					</TooltipProvider>
+				</LinkProvider>
+			</QueryClientProvider>
+		</ClerkProvider>
 	);
 }
 
 export function ErrorBoundary({ error }: { error: unknown }) {
+	// Keep production diagnostics in the Worker logs without exposing internals to visitors.
+	console.error("Agentic Inbox root route error:", error);
 	let title = "Something went wrong";
 	let description = "An unexpected error occurred. Please try again.";
 	let status: number | null = null;
