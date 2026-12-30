@@ -86,6 +86,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 					type="image/x-icon"
 					href="/favicon.ico"
 					sizes="48x48 32x32 16x16"
+					media="(prefers-color-scheme: light)"
 				/>
 				<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 				<title>Agentic Inbox</title>
