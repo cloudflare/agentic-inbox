@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
-import type { Email, Folder, Mailbox } from "~/types";
+import type { Attachment, Email, Folder, Mailbox } from "~/types";
+import type { UploadAttachment } from "~/lib/attachments";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -47,6 +49,9 @@ async function request<T>(
 
 		if (res.status === 204) return undefined as T;
 
+		if (res.headers.get("content-disposition")?.startsWith("attachment")) {
+			return res.blob() as Promise<T>;
+		}
 		const contentType = res.headers.get("content-type") ?? "";
 		if (contentType.includes("application/json")) {
 			return res.json() as Promise<T>;
@@ -87,6 +92,13 @@ function del<T>(url: string) {
 
 // ---------- Typed response shapes ----------
 
+export interface SendResult {
+	id: string;
+	providerId: string;
+	status: "sent";
+	warning?: string;
+}
+
 interface EmailListResponse {
 	emails: Email[];
 	totalCount: number;
@@ -114,7 +126,7 @@ const api = {
 	listEmails: (mailboxId: string, params: Record<string, string>, opts?: { signal?: AbortSignal }) =>
 		get<EmailListResponse | Email[]>(`/api/v1/mailboxes/${mailboxId}/emails`, { params, signal: opts?.signal }),
 	sendEmail: (mailboxId: string, email: unknown) =>
-		post<void>(`/api/v1/mailboxes/${mailboxId}/emails`, email),
+		post<SendResult>(`/api/v1/mailboxes/${mailboxId}/emails`, email),
 	getEmail: (mailboxId: string, id: string, opts?: { signal?: AbortSignal }) =>
 		get<Email>(`/api/v1/mailboxes/${mailboxId}/emails/${id}`, { signal: opts?.signal }),
 	updateEmail: (mailboxId: string, id: string, data: unknown) =>
@@ -140,12 +152,13 @@ const api = {
 			in_reply_to?: string;
 			thread_id?: string;
 			draft_id?: string;
+			attachments?: UploadAttachment[];
 		},
-	) => post<{ draft_id: string }>(`/api/v1/mailboxes/${mailboxId}/drafts`, draft),
+	) => post<{ id: string; attachments?: Attachment[] }>(`/api/v1/mailboxes/${mailboxId}/drafts`, draft),
 	replyToEmail: (mailboxId: string, emailId: string, email: unknown) =>
-		post<void>(`/api/v1/mailboxes/${mailboxId}/emails/${emailId}/reply`, email),
+		post<SendResult>(`/api/v1/mailboxes/${mailboxId}/emails/${emailId}/reply`, email),
 	forwardEmail: (mailboxId: string, emailId: string, email: unknown) =>
-		post<void>(`/api/v1/mailboxes/${mailboxId}/emails/${emailId}/forward`, email),
+		post<SendResult>(`/api/v1/mailboxes/${mailboxId}/emails/${emailId}/forward`, email),
 
 	// Folders
 	listFolders: (mailboxId: string) =>

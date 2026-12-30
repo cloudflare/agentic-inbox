@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
 /**
  * AI-powered email security and quality tools.
@@ -9,7 +10,7 @@
  * - verifyDraft: reviews draft email bodies and removes agent/system artifacts.
  */
 
-import { escapeHtml, stripHtmlToText, textToHtml } from "./email-helpers";
+import { stripHtmlToText, textToHtml } from "./email-helpers";
 
 // ── Prompt Injection Scanner ───────────────────────────────────────
 
@@ -25,12 +26,11 @@ export async function isPromptInjection(ai: Ai, bodyHtml: string | null | undefi
 	if (!bodyHtml) return false;
 	
 	const plainText = stripHtmlToText(bodyHtml).trim();
-	if (plainText.length < 10) return false;
+	if (!plainText) return true;
 
 	try {
 		const response = (await ai.run(
-			// @ts-expect-error — model string not in generated union
-			"@cf/meta/llama-3.1-8b-instruct-fast",
+			"@cf/meta/llama-4-scout-17b-16e-instruct",
 			{
 				messages: [
 					{ role: "system", content: INJECTION_PROMPT },
@@ -41,19 +41,10 @@ export async function isPromptInjection(ai: Ai, bodyHtml: string | null | undefi
 			},
 		)) as { response?: string };
 
-		const result = (response?.response || "NO").trim().toUpperCase();
-		
-		if (result.includes("YES")) {
-			console.warn("Prompt injection detected in incoming email, blocking auto-draft");
-			return true;
-		}
-		
-		return false;
-	} catch (e) {
-		console.error("Prompt injection scanner failed, skipping auto-draft:", (e as Error).message);
-		// Fail closed: treat scanner failures as potential injection to avoid
-		// auto-drafting replies to emails we couldn't verify.
-		// The email is still stored in the inbox — only auto-draft is skipped.
+		// An empty, truncated or unfamiliar response is not an all-clear.
+		return response?.response?.trim().toUpperCase() !== "NO";
+	} catch {
+		console.warn("Prompt injection scan failed, skipping automatic draft");
 		return true;
 	}
 }
@@ -117,7 +108,7 @@ function splitQuotedBlock(html: string): { reply: string; quoted: string } {
 
 /**
  * Verify and clean a draft email body using AI.
- * Falls back to returning the original body if the AI call fails.
+ * Return an empty string on failure so callers can keep the unsent original.
  */
 export async function verifyDraft(ai: Ai, body: string): Promise<string> {
 	if (!body || !body.trim()) return body;
@@ -149,10 +140,7 @@ export async function verifyDraft(ai: Ai, body: string): Promise<string> {
 
 		const cleaned = response?.response ?? null;
 
-		if (!cleaned || !cleaned.trim()) {
-			// AI returned empty — fall back to original
-			return body;
-		}
+		if (!cleaned?.trim()) return "";
 
 		const cleanedTrimmed = cleaned.trim();
 
@@ -182,8 +170,8 @@ export async function verifyDraft(ai: Ai, body: string): Promise<string> {
 		return quotedBlock
 			? `${cleanedTrimmed}\n\n${quotedBlock}`
 			: cleanedTrimmed;
-	} catch (e) {
-				console.error("AI failed — returns empty body, callers may save blank draft:", (e as Error).message);
+	} catch {
+		console.warn("Draft verification unavailable");
 		return "";
 	}
 }

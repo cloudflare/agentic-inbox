@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
 /**
  * Shared tool business logic for the Agent and MCP server.
@@ -22,11 +23,11 @@ import {
 	buildQuotedReplyBlock,
 	textToHtml,
 	listMailboxes,
-	generateMessageId,
 	buildReferencesChain,
 	buildThreadingHeaders,
 } from "./email-helpers";
 import { verifyDraft } from "./ai";
+import { removeAttachments } from "./attachments";
 import { sendEmail } from "../email-sender";
 import { Folders } from "../../shared/folders";
 import type { Env } from "../types";
@@ -135,6 +136,7 @@ export async function toolDraftReply(
 
 	// Verify/sanitize if requested
 	let processedBody = params.body.trim();
+	if (!processedBody) return { error: "Draft body is empty" };
 	if (params.runVerifyDraft) {
 		const sanitized = await verifyDraft(env.AI, processedBody);
 		if (!sanitized) {
@@ -152,7 +154,8 @@ export async function toolDraftReply(
 
 	// Get the original email for thread_id and quoted text
 	const original = (await stub.getEmail(params.originalEmailId)) as EmailFull | null;
-	const threadId = original?.thread_id || params.originalEmailId;
+	if (!original) return { error: "Original email not found" };
+	const threadId = original.thread_id || params.originalEmailId;
 
 	// Append quoted original message
 	const quotedBlock = original
@@ -216,6 +219,7 @@ export async function toolDraftEmail(
 	const stub = getMailboxStub(env, mailboxId);
 
 	let processedBody = params.body.trim();
+	if (!processedBody) return { error: "Draft body is empty" };
 	if (params.runVerifyDraft) {
 		const sanitized = await verifyDraft(env.AI, processedBody);
 		if (!sanitized) {
@@ -287,12 +291,11 @@ export async function toolUpdateDraft(
 	const stub = getMailboxStub(env, mailboxId);
 
 	const oldDraft = (await stub.getEmail(params.draftId)) as EmailFull | null;
-	if (!oldDraft) {
+	if (!oldDraft || oldDraft.folder_id !== Folders.DRAFT) {
 		return { error: "Draft not found" };
 	}
 
-	// Verify the body BEFORE deleting the old draft to prevent data loss
-	const newDraftId = crypto.randomUUID();
+	const newDraftId = params.draftId;
 	const rawBody = params.bodyHtml ?? oldDraft.body ?? "";
 	const verifiedBody = await verifyDraft(env.AI, rawBody);
 
@@ -300,22 +303,13 @@ export async function toolUpdateDraft(
 		return { error: "Draft verification failed — keeping existing draft unchanged. Please try again." };
 	}
 
-	await stub.deleteEmail(params.draftId);
-	await stub.createEmail(
-		Folders.DRAFT,
-		{
-			id: newDraftId,
-			subject: params.subject ?? oldDraft.subject,
-			sender: mailboxId.toLowerCase(),
-			recipient: (params.to ?? oldDraft.recipient).toLowerCase(),
-			date: new Date().toISOString(),
-			body: verifiedBody,
-			in_reply_to: oldDraft.in_reply_to || null,
-			email_references: oldDraft.email_references || null,
-			thread_id: oldDraft.thread_id || newDraftId,
-		},
-		[],
-	);
+	const saved = await stub.updateDraft(newDraftId, {
+		subject: params.subject ?? oldDraft.subject,
+		recipient: (params.to ?? oldDraft.recipient).toLowerCase(),
+		date: new Date().toISOString(),
+		body: verifiedBody,
+	});
+	if (!saved) return { error: "Draft not found" };
 
 	return {
 		status: "draft_updated",
@@ -369,7 +363,8 @@ export async function toolDiscardDraft(
 	if (email.folder_id !== Folders.DRAFT) {
 		return { error: "Cannot discard: email is not a draft" };
 	}
-	await stub.deleteEmail(draftId);
+	const files = await stub.deleteEmail(draftId);
+	if (files) await removeAttachments(env.BUCKET, draftId, files);
 	return { status: "discarded", draftId };
 }
 
@@ -385,6 +380,7 @@ export async function toolDeleteEmail(
 	if (result === null) {
 		return { error: "Email not found", emailId };
 	}
+	await removeAttachments(env.BUCKET, emailId, result);
 	return { status: "deleted", emailId };
 }
 
@@ -417,9 +413,8 @@ export async function toolSendReply(
 	}
 
 	const { originalMsgId, references, threadId } = buildReferencesChain(originalEmail);
-	const fromDomain = mailboxId.split("@")[1];
-	if (!fromDomain) throw new Error("Invalid mailbox email address");
-	const { messageId, outgoingMessageId } = generateMessageId(fromDomain);
+	const messageId = crypto.randomUUID();
+	let outgoingMessageId: string;
 
 	// Verify and append quoted original message
 	const sanitizedBody = await verifyDraft(env.AI, params.bodyHtml);
@@ -434,15 +429,16 @@ export async function toolSendReply(
 	const fullBodyHtml = sanitizedBody + quotedBlock;
 
 	try {
-		await sendEmail(env.EMAIL, {
+		const accepted = await sendEmail(env.EMAIL, {
 			to: params.to,
 			from: mailboxId,
 			subject: params.subject,
 			html: fullBodyHtml,
 			headers: buildThreadingHeaders(originalMsgId, references),
 		});
+		outgoingMessageId = accepted.messageId.replace(/^<|>$/g, "");
 	} catch (e) {
-		console.error("Email send failed:", (e as Error).message);
+		console.error("Cloudflare email submission failed");
 		return { error: `Failed to send reply: ${(e as Error).message}` };
 	}
 
@@ -489,9 +485,8 @@ export async function toolSendEmail(
 		return { error: rateLimitError };
 	}
 
-	const fromDomain = mailboxId.split("@")[1];
-	if (!fromDomain) throw new Error("Invalid mailbox email address");
-	const { messageId, outgoingMessageId } = generateMessageId(fromDomain);
+	const messageId = crypto.randomUUID();
+	let outgoingMessageId: string;
 
 	const sanitizedBody = await verifyDraft(env.AI, params.bodyHtml);
 	if (!sanitizedBody) {
@@ -499,14 +494,15 @@ export async function toolSendEmail(
 	}
 
 	try {
-		await sendEmail(env.EMAIL, {
+		const accepted = await sendEmail(env.EMAIL, {
 			to: params.to,
 			from: mailboxId,
 			subject: params.subject,
 			html: sanitizedBody,
 		});
+		outgoingMessageId = accepted.messageId.replace(/^<|>$/g, "");
 	} catch (e) {
-		console.error("Email send failed:", (e as Error).message);
+		console.error("Cloudflare email submission failed");
 		return { error: `Failed to send email: ${(e as Error).message}` };
 	}
 

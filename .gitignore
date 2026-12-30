@@ -1,3 +1,4 @@
+# Modified for the fork to keep deployment settings and secrets local.
 node_modules/
 build/
 .wrangler/
@@ -8,7 +9,10 @@ build/
 .env.*
 !.env.example
 .dev.vars
+.dev.vars.*
 !.dev.vars.example
+.secrets.*
+!.secrets.example.json
 .vite/
 dist/
 snapshot-*.txt

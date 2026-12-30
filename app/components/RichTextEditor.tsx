@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
 import { Button, Tooltip } from "@cloudflare/kumo";
 import {
@@ -39,7 +40,7 @@ export default function RichTextEditor({
 }: RichTextEditorProps) {
 	const editor = useEditor({
 		extensions: [
-			StarterKit,
+			StarterKit.configure({ link: false, underline: false }),
 			Underline,
 			TextAlign.configure({ types: ["heading", "paragraph"] }),
 			LinkExtension.configure({ openOnClick: false }),
@@ -48,6 +49,7 @@ export default function RichTextEditor({
 			Color,
 			Highlight.configure({ multicolor: true }),
 		],
+		immediatelyRender: false,
 		content: value,
 		editorProps: {
 			attributes: {

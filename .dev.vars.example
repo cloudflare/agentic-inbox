@@ -1,3 +1,5 @@
-# Cloudflare Access (required in production). TEAM_DOMAIN may be the base Access URL or the full /cdn-cgi/access/certs URL.
-POLICY_AUD=your-access-policy-audience-tag
+# Modified for this fork. Local development skips Access and needs no secrets.
+# Optional for testing production-mode Access validation in a local preview.
+# For a live deployment, use .secrets.example.json as described in the README.
+POLICY_AUD=your-access-application-audience-tag
 TEAM_DOMAIN=https://your-team.cloudflareaccess.com

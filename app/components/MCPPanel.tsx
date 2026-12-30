@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
 import { Button, Tooltip } from "@cloudflare/kumo";
 import {
@@ -10,7 +11,6 @@ import {
 	WrenchIcon,
 } from "@phosphor-icons/react";
 import { useState } from "react";
-import { useParams } from "react-router";
 
 function CopyButton({ text }: { text: string }) {
 	const [copied, setCopied] = useState(false);
@@ -52,6 +52,9 @@ const TOOLS = [
 	{ name: "get_thread", desc: "Load a conversation thread" },
 	{ name: "search_emails", desc: "Search emails by query" },
 	{ name: "draft_reply", desc: "Draft a reply to an email" },
+	{ name: "create_draft", desc: "Save a new draft" },
+	{ name: "update_draft", desc: "Edit an existing draft" },
+	{ name: "delete_email", desc: "Permanently delete an email" },
 	{ name: "send_reply", desc: "Send a reply" },
 	{ name: "send_email", desc: "Send a new email" },
 	{ name: "mark_email_read", desc: "Mark email as read/unread" },
@@ -59,9 +62,8 @@ const TOOLS = [
 ];
 
 export default function MCPPanel() {
-	const { mailboxId } = useParams<{ mailboxId: string }>();
 	const baseUrl =
-		typeof window !== "undefined" ? window.location.origin : "https://your-app.workers.dev";
+		typeof window !== "undefined" ? window.location.origin : "https://mail.example.com";
 	const mcpUrl = `${baseUrl}/mcp`;
 
 	return (
@@ -88,10 +90,9 @@ export default function MCPPanel() {
 						</div>
 					</div>
 					<p className="text-xs text-kumo-subtle leading-relaxed">
-						This email agent exposes an MCP server so AI coding
-						assistants can manage your inbox directly — read emails,
-						search, draft replies, and send messages using natural
-						language.
+						Connect only trusted clients that can authenticate through Cloudflare Access.
+						An authorized MCP client can read every mailbox, send messages and
+						permanently delete email.
 					</p>
 				</div>
 

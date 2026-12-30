@@ -1,0 +1,9 @@
+Agentic Inbox
+Derived from Cloudflare Agentic Inbox, copyright (c) 2026 Cloudflare, Inc.
+https://github.com/cloudflare/agentic-inbox
+
+This fork is maintained independently at https://github.com/satoru-labs/agentic-inbox.
+Contributors to this fork changed the web client, mail processing, AI integration,
+Cloudflare configuration, dependency manifests and lockfile, TypeScript projects,
+build tooling, documentation and examples. The upstream Apache License 2.0 is
+provided in LICENSE.

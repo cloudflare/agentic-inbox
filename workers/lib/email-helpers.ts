@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
 /**
  * Shared email helpers to eliminate duplication across API routes, MCP, and agent.
@@ -75,20 +76,6 @@ export class SenderValidationError extends Error {
 		super(message);
 		this.name = "SenderValidationError";
 	}
-}
-
-// ── Message ID ─────────────────────────────────────────────────────
-
-/**
- * Generate an internal UUID and a proper RFC 2822 Message-ID.
- */
-export function generateMessageId(fromDomain: string): {
-	messageId: string;
-	outgoingMessageId: string;
-} {
-	const messageId = crypto.randomUUID();
-	const outgoingMessageId = `${messageId}@${fromDomain}`;
-	return { messageId, outgoingMessageId };
 }
 
 // ── Threading ──────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
 import { DurableObject } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/durable-sqlite";
@@ -9,6 +10,7 @@ import type { SQL } from "drizzle-orm";
 import * as schema from "../db/schema";
 import { Folders } from "../../shared/folders";
 import type { Env } from "../types";
+import type { EmailFull } from "../lib/schemas";
 import { applyMigrations, mailboxMigrations } from "./migrations";
 
 /**
@@ -464,7 +466,7 @@ export class MailboxDO extends DurableObject<Env> {
 	 * two queries (one for emails, one for attachments) instead of
 	 * N+1 individual getEmail calls.
 	 */
-	async getThreadEmails(threadId: string) {
+	async getThreadEmails(threadId: string): Promise<EmailFull[]> {
 		const emailRows = [
 			...this.ctx.storage.sql.exec(
 				`SELECT * FROM emails WHERE thread_id = ?1 ORDER BY date ASC`,
@@ -474,14 +476,10 @@ export class MailboxDO extends DurableObject<Env> {
 
 		if (emailRows.length === 0) return [];
 
-		const emailIds = emailRows.map((e) => e.id as string);
-
-		// Batch-fetch all attachments for the thread in a single query
-		const placeholders = emailIds.map((_, i) => `?${i + 1}`).join(",");
 		const attachmentRows = [
 			...this.ctx.storage.sql.exec(
-				`SELECT * FROM attachments WHERE email_id IN (${placeholders})`,
-				...emailIds,
+				`SELECT * FROM attachments WHERE email_id IN (SELECT id FROM emails WHERE thread_id = ?1)`,
+				threadId,
 			),
 		] as any[];
 
@@ -499,6 +497,27 @@ export class MailboxDO extends DurableObject<Env> {
 			starred: !!email.starred,
 			attachments: attachmentsByEmail.get(email.id) || [],
 		}));
+	}
+
+	// Replace file references atomically. An omitted file list keeps the originals.
+	async updateDraft(
+		id: string,
+		fields: Pick<EmailData, "subject" | "recipient" | "cc" | "bcc" | "body" | "date">,
+		files?: AttachmentData[],
+	) {
+		return this.ctx.storage.transactionSync(() => {
+			const saved = this.db.update(schema.emails)
+				.set(fields)
+				.where(and(eq(schema.emails.id, id), eq(schema.emails.folder_id, Folders.DRAFT)))
+				.returning({ id: schema.emails.id }).get();
+			if (!saved) return null;
+			if (!files) return [];
+			const replaced = this.db.delete(schema.attachments)
+				.where(eq(schema.attachments.email_id, id))
+				.returning({ id: schema.attachments.id, filename: schema.attachments.filename }).all();
+			for (const file of files) this.db.insert(schema.attachments).values(file).run();
+			return replaced;
+		});
 	}
 
 	async updateEmail(
@@ -794,7 +813,7 @@ export class MailboxDO extends DurableObject<Env> {
 		const hourRow = [...this.ctx.storage.sql.exec(
 			`SELECT COUNT(*) as cnt FROM emails
 			 WHERE folder_id = ?1
-			   AND date >= datetime('now', '-1 hour')`,
+			   AND date >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')`,
 			Folders.SENT,
 		)][0] as { cnt: number } | undefined;
 
@@ -805,7 +824,7 @@ export class MailboxDO extends DurableObject<Env> {
 		const dayRow = [...this.ctx.storage.sql.exec(
 			`SELECT COUNT(*) as cnt FROM emails
 			 WHERE folder_id = ?1
-			   AND date >= datetime('now', '-1 day')`,
+			   AND date >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')`,
 			Folders.SENT,
 		)][0] as { cnt: number } | undefined;
 
@@ -843,30 +862,29 @@ export class MailboxDO extends DurableObject<Env> {
 
 		// Sent emails are always read — the sender obviously knows what they wrote.
 		// This prevents sent replies from inflating thread_unread_count.
-		this.db
-			.insert(schema.emails)
-			.values({
-				id: email.id,
-				folder_id: folderId,
-				subject: email.subject,
-				sender: email.sender,
-				recipient: email.recipient,
-				cc: email.cc ?? null,
-				bcc: email.bcc ?? null,
-				date: email.date,
-				read: isSent ? 1 : (email.read ? 1 : 0),
-				starred: email.starred ? 1 : 0,
-				body: email.body,
-				in_reply_to: email.in_reply_to ?? null,
-				email_references: email.email_references ?? null,
-				thread_id: email.thread_id ?? null,
-				message_id: email.message_id ?? null,
-				raw_headers: email.raw_headers ?? null,
-			})
-			.run();
-
-		if (attachments.length > 0) {
-			this.db.insert(schema.attachments).values(attachments).run();
-		}
+		this.ctx.storage.transactionSync(() => {
+			this.db
+				.insert(schema.emails)
+				.values({
+					id: email.id,
+					folder_id: folderId,
+					subject: email.subject,
+					sender: email.sender,
+					recipient: email.recipient,
+					cc: email.cc ?? null,
+					bcc: email.bcc ?? null,
+					date: email.date,
+					read: isSent ? 1 : (email.read ? 1 : 0),
+					starred: email.starred ? 1 : 0,
+					body: email.body,
+					in_reply_to: email.in_reply_to ?? null,
+					email_references: email.email_references ?? null,
+					thread_id: email.thread_id ?? null,
+					message_id: email.message_id ?? null,
+					raw_headers: email.raw_headers ?? null,
+				})
+				.run();
+			for (const file of attachments) this.db.insert(schema.attachments).values(file).run();
+		});
 	}
 }

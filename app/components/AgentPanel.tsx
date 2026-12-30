@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
 import { Badge, Button, Loader, Tooltip } from "@cloudflare/kumo";
 import {
@@ -18,12 +19,18 @@ import {
 	StopIcon,
 	PencilSimpleIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useUIStore } from "~/hooks/useUIStore";
+import { useQueryClient } from "@tanstack/react-query";
+import api from "~/services/api";
+import { toolState } from "~/lib/agent-tools";
+import { Folders } from "../../shared/folders";
 import type { UIMessage } from "ai";
+
+const offline = import.meta.env.INBOX_AI_OFFLINE;
 
 const TOOL_LABELS: Record<string, { label: string; icon: React.ReactNode }> = {
 	list_emails: {
@@ -66,25 +73,21 @@ const TOOL_LABELS: Record<string, { label: string; icon: React.ReactNode }> = {
 
 function ToolCallBadge({
 	toolName,
-	state,
+	complete, failed,
 }: {
 	toolName: string;
-	state: string;
+	complete: boolean;
+	failed: boolean;
 }) {
 	const info = TOOL_LABELS[toolName] || {
 		label: toolName,
 		icon: <WrenchIcon size={14} weight="bold" />,
 	};
-	const isDone =
-		state === "output-available" ||
-		state === "result" ||
-		state === "output-error";
-
 	return (
 		<div className="flex items-center gap-1.5 py-1 px-2 rounded bg-kumo-fill/50 text-xs">
 			<span className="text-kumo-brand">{info.icon}</span>
 			<span className="text-kumo-strong">{info.label}</span>
-			{isDone ? (
+			{failed ? <span className="text-kumo-error ml-auto">Failed</span> : complete ? (
 				<CheckCircleIcon
 					size={12}
 					weight="fill"
@@ -95,19 +98,6 @@ function ToolCallBadge({
 			)}
 		</div>
 	);
-}
-
-function getToolNameFromPart(part: UIMessage["parts"][number]): string | null {
-	if (part.type === "dynamic-tool") return (part as any).toolName ?? null;
-	if (part.type.startsWith("tool-")) return part.type.replace("tool-", "");
-	return null;
-}
-
-function hasDraftReplyTool(message: UIMessage): boolean {
-	return message.parts.some((part) => {
-		const toolName = getToolNameFromPart(part);
-		return toolName === "draft_reply";
-	});
 }
 
 function DraftActions({
@@ -138,7 +128,7 @@ function MessageBubble({
 	isStreaming,
 }: {
 	message: UIMessage;
-	onAction?: (action: string) => void;
+	onAction: (draftId: string) => void;
 	isStreaming: boolean;
 }) {
 	const isUser = message.role === "user";
@@ -183,6 +173,7 @@ function MessageBubble({
 									<Markdown
 										remarkPlugins={[remarkGfm]}
 										components={{
+											img: () => null,
 											a: ({ href, children }) => (
 												<a
 													href={href}
@@ -269,25 +260,18 @@ function MessageBubble({
 							</div>
 						);
 					}
-					const toolName = getToolNameFromPart(part);
-					if (toolName) {
-						return (
-							<ToolCallBadge
-								key={key}
-								toolName={toolName}
-								state={(part as any).state ?? "running"}
-							/>
-						);
-					}
-					return null;
+					const tool = toolState(part);
+					if (!tool) return null;
+					const draftId = tool.draftId;
+					return (
+						<div key={key}>
+							<ToolCallBadge toolName={tool.name} complete={tool.complete} failed={tool.failed} />
+							{!isUser && draftId && (
+								<DraftActions onEdit={() => onAction(draftId)} disabled={isStreaming} />
+							)}
+						</div>
+					);
 				})}
-				{/* Show action buttons for draft replies */}
-				{!isUser && hasDraftReplyTool(message) && onAction && (
-					<DraftActions
-						onEdit={() => onAction("edit")}
-						disabled={isStreaming}
-					/>
-				)}
 			</div>
 		</div>
 	);
@@ -305,12 +289,39 @@ function AgentChatConnected({
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const [inputValue, setInputValue] = useState("");
-	const { startCompose } = useUIStore();
+	const { openComposeModal } = useUIStore();
+	const [notice, setNotice] = useState("");
+	const qc = useQueryClient();
+	const refreshMailbox = useCallback(() => {
+		for (const scope of ["emails", "folders", "search"]) {
+			void qc.invalidateQueries({ queryKey: [scope, mailboxId] });
+		}
+	}, [mailboxId, qc]);
 
 	const agent = useAgent({ agent: "EmailAgent", name: mailboxId });
-	const { messages, sendMessage, status, setMessages, stop } =
-		useAgentChat({ agent });
-	const isStreaming = status === "streaming" || status === "submitted";
+	const { messages, sendMessage, status, clearHistory, stop, error, connectionError, isStreaming: streaming, isRecovering } =
+		useAgentChat({ agent, onTurnEnd: refreshMailbox });
+	const isStreaming = streaming || isRecovering || status === "submitted";
+	const connected = agent.identified && !connectionError;
+
+	useEffect(() => {
+		function onMessage(event: MessageEvent) {
+			if (event.data === '{"type":"inbox-draft-saved"}') refreshMailbox();
+		}
+		agent.addEventListener("message", onMessage);
+		return () => agent.removeEventListener("message", onMessage);
+	}, [agent, refreshMailbox]);
+
+	const editDraft = async (id: string) => {
+		setNotice("");
+		try {
+			const draftEmail = await api.getEmail(mailboxId, id);
+			if (draftEmail.folder_id !== Folders.DRAFT) throw new Error("Not a draft");
+			openComposeModal({ mode: draftEmail.in_reply_to ? "reply" : "new", draftEmail });
+		} catch {
+			setNotice("This draft is unavailable. Check the Drafts folder.");
+		}
+	};
 
 	useEffect(() => {
 		const el = scrollRef.current;
@@ -323,14 +334,15 @@ function AgentChatConnected({
 
 	const handleSend = () => {
 		const text = inputValue.trim();
-		if (!text || isStreaming) return;
+		if (offline || !text || isStreaming || !connected) return;
+		setNotice("");
 		setInputValue("");
 		sendMessage({ text });
 		if (inputRef.current) inputRef.current.style.height = "auto";
 	};
 
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-		if (e.key === "Enter" && !e.shiftKey) {
+		if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
 			e.preventDefault();
 			handleSend();
 		}
@@ -363,7 +375,8 @@ function AgentChatConnected({
 								icon={<TrashIcon size={14} />}
 								onClick={() => {
 									if (window.confirm("Clear chat history?")) {
-										setMessages([]);
+										clearHistory();
+										setNotice("");
 									}
 								}}
 								aria-label="Clear chat"
@@ -393,9 +406,8 @@ function AgentChatConnected({
 								<button
 									key={prompt}
 									type="button"
-									onClick={() =>
-										sendMessage({ text: prompt })
-									}
+									disabled={offline || !connected}
+									onClick={() => sendMessage({ text: prompt })}
 									className="text-left px-3 py-2 rounded-lg border border-kumo-line text-xs text-kumo-strong hover:bg-kumo-tint hover:border-kumo-fill-hover transition-colors cursor-pointer bg-transparent"
 								>
 									{prompt}
@@ -410,47 +422,7 @@ function AgentChatConnected({
 								key={msg.id}
 								message={msg}
 								isStreaming={isStreaming}
-							onAction={(action) => {
-								if (action === "edit") {
-										// Extract draft data from the draft_reply tool result
-										let draftData: {
-											to?: string;
-											subject?: string;
-											body?: string;
-											id?: string;
-										} | null = null;
-										for (const part of msg.parts) {
-											if (
-												(part as any).toolName === "draft_reply" &&
-												(part as any).result
-											) {
-												draftData = (part as any).result;
-												break;
-											}
-										}
-										if (draftData) {
-											const draftEmail = {
-												id: draftData.id || "",
-												subject: draftData.subject || "",
-												sender: mailboxId,
-												recipient: draftData.to || "",
-												date: new Date().toISOString(),
-												read: true,
-												starred: false,
-												body: draftData.body || "",
-											};
-											startCompose({
-												mode: "reply",
-												originalEmail: null,
-												draftEmail,
-											});
-										} else {
-											sendMessage({
-												text: "Let me edit this draft first. Show me what you have so I can modify it.",
-											});
-										}
-									}
-								}}
+								onAction={editDraft}
 							/>
 						))}
 						{isStreaming && (
@@ -470,6 +442,14 @@ function AgentChatConnected({
 				)}
 			</div>
 
+			{(offline || notice || error || connectionError || !connected) && (
+				<p role="status" className="px-3 py-2 text-xs text-kumo-subtle">
+					{offline ? "Local demo · Workers AI is off. Start with INBOX_REMOTE_AI=1 to use remote inference."
+						: connectionError ? "Agent disconnected. Reload to reconnect or sign in again."
+						: !connected ? "Connecting to agent…"
+						: notice || "Workers AI could not finish. Check your drafts before trying again."}
+				</p>
+			)}
 			{/* Input */}
 			<div className="shrink-0 border-t border-kumo-line px-3 py-2">
 				{isStreaming ? (
@@ -492,6 +472,7 @@ function AgentChatConnected({
 							value={inputValue}
 							onChange={(e) => setInputValue(e.target.value)}
 							onKeyDown={handleKeyDown}
+							disabled={offline}
 							placeholder="Ask your email agent..."
 							rows={1}
 							aria-label="Chat message input"
@@ -509,7 +490,7 @@ function AgentChatConnected({
 							variant="primary"
 							shape="square"
 							size="sm"
-							disabled={!inputValue.trim()}
+							disabled={offline || !inputValue.trim() || !connected}
 							icon={<ArrowUpIcon size={14} weight="bold" />}
 							onClick={handleSend}
 							aria-label="Send message"
@@ -566,6 +547,7 @@ export default function AgentPanel() {
 
 	return (
 		<AgentChatConnected
+			key={mailboxId}
 			mailboxId={mailboxId ?? "default"}
 			useAgent={hooks.useAgent}
 			useAgentChat={hooks.useAgentChat}

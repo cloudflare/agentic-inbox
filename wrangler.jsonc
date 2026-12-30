@@ -1,32 +1,38 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "agentic-inbox",
-	"compatibility_date": "2025-11-28",
+	"compatibility_date": "2026-12-17",
+	"workers_dev": false,
+	"preview_urls": false,
+	"routes": [],
 	"main": "./workers/app.ts",
 	"observability": {
-		"enabled": true
+		"enabled": true,
+		"logs": { "enabled": true, "invocation_logs": false },
+		"traces": { "enabled": true, "head_sampling_rate": 0.01 }
 	},
 	"compatibility_flags": [
 		"nodejs_compat"
 	],
+	"secrets": {
+		"required": ["POLICY_AUD", "TEAM_DOMAIN"]
+	},
 	"vars": {
-		// Production deploys must also define POLICY_AUD and TEAM_DOMAIN.
-		// TEAM_DOMAIN may be the base Access URL or the full /cdn-cgi/access/certs URL.
-		// The worker now fails closed outside local development if Access is not configured.
 		"DOMAINS": "example.com",
-		"EMAIL_ADDRESSES": []
+		"EMAIL_ADDRESSES": ["me@example.com"],
+		"AI_GATEWAY": "agentic-inbox",
+		"AI_MODEL": "@cf/zai-org/glm-4.7-flash"
 	},
 	"send_email": [
 		{
 			"name": "EMAIL",
-			"remote": true
+			"allowed_sender_addresses": ["me@example.com"]
 		}
 	],
 	"r2_buckets": [
 		{
 			"binding": "BUCKET",
-			"bucket_name": "agentic-inbox",
-			"preview_bucket_name": "agentic-inbox"
+			"bucket_name": "agentic-inbox"
 		}
 	],
 	"ai": {

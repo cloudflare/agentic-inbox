@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
 /**
  * Shared types and Zod schemas for email data.
@@ -54,6 +55,23 @@ const RecipientFieldSchema = z.union([
 	z.array(z.string().email()).min(1),
 ]);
 
+// Both R2 and the email binding need the decoded bytes. Passing a Base64
+// string to the email binding sends the encoded text as the file contents.
+export const AttachmentSchema = z.object({
+	content: z.base64().transform(value => {
+		const binary = atob(value);
+		const bytes = new Uint8Array(binary.length);
+		for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+		return bytes;
+	}),
+	filename: z.string().min(1),
+	type: z.string().min(1),
+	disposition: z.enum(["attachment", "inline"]),
+	contentId: z.string().optional(),
+}).refine(a => a.disposition !== "inline" || !!a.contentId, "Inline attachments require a content ID");
+
+export type OutgoingAttachment = z.infer<typeof AttachmentSchema>;
+
 export const ErrorResponseSchema = z.object({
 	error: z.string(),
 });
@@ -70,17 +88,7 @@ export const SendEmailRequestSchema = z
 		subject: z.string(),
 		html: z.string().optional(),
 		text: z.string().optional(),
-		attachments: z
-			.array(
-				z.object({
-					content: z.string(), // base64 encoded
-					filename: z.string(),
-					type: z.string(),
-					disposition: z.enum(["attachment", "inline"]),
-					contentId: z.string().optional(),
-				}),
-			)
-			.optional(),
+		attachments: z.array(AttachmentSchema).optional(),
 		in_reply_to: z.string().optional(),
 		references: z.array(z.string()).optional(),
 		thread_id: z.string().optional(),

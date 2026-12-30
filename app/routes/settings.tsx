@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
 import { Badge, Button, Input, Loader, useKumoToastManager } from "@cloudflare/kumo";
 import { RobotIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react";
@@ -9,7 +10,7 @@ import { useParams } from "react-router";
 import { useMailbox, useUpdateMailbox } from "~/queries/mailboxes";
 
 // Placeholder shown in the textarea when no custom prompt is set.
-// The authoritative default prompt lives in workers/agent/index.ts (DEFAULT_SYSTEM_PROMPT).
+// The chat and automatic draft prompts are defined in workers/agent/.
 const PROMPT_PLACEHOLDER = `You are an email assistant that helps manage this inbox. You read emails, draft replies, and help organize conversations.\n\nWrite like a real person. Short, direct, flowing prose. Plain text only.\n\n(Leave empty to use the full built-in default prompt)`;
 
 export default function SettingsRoute() {
@@ -20,12 +21,14 @@ export default function SettingsRoute() {
 
 	const [displayName, setDisplayName] = useState("");
 	const [agentPrompt, setAgentPrompt] = useState("");
+	const [autoDraft, setAutoDraft] = useState(true);
 	const [isSaving, setIsSaving] = useState(false);
 
 	useEffect(() => {
 		if (mailbox) {
 			setDisplayName(mailbox.settings?.fromName || mailbox.name || "");
 			setAgentPrompt(mailbox.settings?.agentSystemPrompt || "");
+			setAutoDraft(mailbox.settings?.agentAutoDraft !== false);
 		}
 	}, [mailbox]);
 
@@ -35,6 +38,7 @@ export default function SettingsRoute() {
 		const settings = {
 			...mailbox.settings,
 			fromName: displayName,
+			agentAutoDraft: autoDraft,
 			agentSystemPrompt: agentPrompt.trim() || undefined,
 		};
 		try {
@@ -114,6 +118,7 @@ export default function SettingsRoute() {
 						Leave empty to use the built-in default prompt.
 					</p>
 					<textarea
+						maxLength={4000}
 						value={agentPrompt}
 						onChange={(e) => setAgentPrompt(e.target.value)}
 						placeholder={PROMPT_PLACEHOLDER}
@@ -121,8 +126,15 @@ export default function SettingsRoute() {
 						className="w-full resize-y rounded-lg border border-kumo-line bg-kumo-recessed px-3 py-2 text-xs text-kumo-default placeholder:text-kumo-subtle focus:outline-none focus:ring-1 focus:ring-kumo-ring font-mono leading-relaxed"
 					/>
 					<p className="text-xs text-kumo-subtle mt-2">
-						The prompt is sent as the system message to the AI model.
-						It controls the agent's personality, writing style, and behavior rules.
+						These instructions apply to chat and automatic drafts. You review and send every draft.
+					</p>
+					<label className="mt-5 flex items-center gap-2 text-sm text-kumo-default">
+						<input type="checkbox" checked={autoDraft} onChange={e => setAutoDraft(e.target.checked)} />
+						Draft replies automatically
+					</label>
+					<p className="mt-1 text-xs text-kumo-subtle">
+						Workers AI can process up to 20 incoming messages per day (UTC) for this mailbox.
+						Turn this off to use the agent only when you ask.
 					</p>
 				</div>
 

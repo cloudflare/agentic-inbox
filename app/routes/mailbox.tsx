@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
-import { useEffect, useRef } from "react";
-import { Outlet, useParams } from "react-router";
+import { useEffect, useRef, useState } from "react";
+import { Outlet, useLocation, useParams } from "react-router";
 import AgentSidebar from "~/components/AgentSidebar";
 import ComposeEmail from "~/components/ComposeEmail";
 import Header from "~/components/Header";
@@ -13,6 +14,9 @@ import { useUIStore } from "~/hooks/useUIStore";
 
 export default function MailboxRoute() {
 	const { mailboxId } = useParams<{ mailboxId: string }>();
+	const location = useLocation();
+	const [wide, setWide] = useState(false);
+	const [showMobileAgent, setShowMobileAgent] = useState(false);
 	// Prefetch mailbox data for child components
 	useMailbox(mailboxId);
 	const prevMailboxIdRef = useRef<string | undefined>(undefined);
@@ -20,9 +24,23 @@ export default function MailboxRoute() {
 		isSidebarOpen,
 		closeSidebar,
 		isAgentPanelOpen,
+		toggleAgentPanel,
+		isComposing,
 		closePanel,
 		closeComposeModal,
 	} = useUIStore();
+
+	useEffect(() => {
+		const media = window.matchMedia("(min-width: 64rem)");
+		const update = () => setWide(media.matches);
+		update();
+		media.addEventListener("change", update);
+		return () => media.removeEventListener("change", update);
+	}, []);
+
+	useEffect(() => {
+		setShowMobileAgent(false);
+	}, [location.key, wide, isComposing, isSidebarOpen]);
 
 	useEffect(() => {
 		if (
@@ -39,7 +57,7 @@ export default function MailboxRoute() {
 	}, [mailboxId, closeComposeModal, closePanel, closeSidebar]);
 
 	return (
-		<div className="flex h-screen overflow-hidden">
+		<div className="flex h-dvh overflow-hidden">
 			{/* Mobile sidebar overlay backdrop */}
 			{isSidebarOpen && (
 				<div
@@ -63,14 +81,22 @@ export default function MailboxRoute() {
 
 			{/* Main content */}
 			<div className="flex-1 flex flex-col min-w-0 bg-kumo-base">
-				<Header />
-				<main className="flex-1 overflow-hidden">
+				<Header
+					isAgentPanelOpen={wide ? isAgentPanelOpen : showMobileAgent}
+					toggleAgentPanel={wide ? toggleAgentPanel : () => setShowMobileAgent(open => !open)}
+				/>
+				<main hidden={!wide && showMobileAgent} className="flex-1 overflow-hidden">
 					<Outlet />
 				</main>
+				{!wide && showMobileAgent && (
+					<div className="flex-1 min-h-0 overflow-hidden">
+						<AgentSidebar />
+					</div>
+				)}
 			</div>
 
 			{/* Agent + MCP sidebar -- togglable on desktop */}
-			{isAgentPanelOpen && (
+			{wide && isAgentPanelOpen && (
 				<div className="hidden lg:flex w-[380px] shrink-0 border-l border-kumo-line flex-col bg-kumo-base overflow-hidden">
 					<AgentSidebar />
 				</div>

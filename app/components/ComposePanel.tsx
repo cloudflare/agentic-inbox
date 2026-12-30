@@ -1,11 +1,13 @@
 // Copyright (c) 2026 Cloudflare, Inc.
 // Licensed under the Apache 2.0 license found in the LICENSE file or at:
 //     https://opensource.org/licenses/Apache-2.0
+// Modified by the satoru-labs/agentic-inbox contributors.
 
 import { Banner, Button, Input } from "@cloudflare/kumo";
 import { FloppyDiskIcon, PaperPlaneTiltIcon, XIcon } from "@phosphor-icons/react";
 import { useParams } from "react-router";
 import { useComposeForm } from "~/hooks/useComposeForm";
+import ComposeAttachments from "./ComposeAttachments";
 import RichTextEditor from "./RichTextEditor";
 
 export default function ComposePanel() {
@@ -27,6 +29,8 @@ export default function ComposePanel() {
 		setSubject,
 		body,
 		setBody,
+		files,
+		changeFiles,
 		error,
 		isSavingDraft,
 		isSending,
@@ -146,6 +150,7 @@ export default function ComposePanel() {
 							onChange={setBody}
 						/>
 					</div>
+					<ComposeAttachments files={files} onChange={changeFiles} disabled={isSavingDraft || isSending} />
 				</div>
 
 				{/* Footer actions */}

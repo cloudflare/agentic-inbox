@@ -7,13 +7,15 @@
     "app/**/.client/**/*",
     "workers/**/*",
     "shared/**/*",
+    "tests/**/*.test.ts",
     "worker-configuration.d.ts"
   ],
+  "exclude": ["tests/deployment.test.ts"],
   "compilerOptions": {
     "composite": true,
     "strict": true,
     "lib": ["DOM", "DOM.Iterable", "ES2022"],
-    "types": ["vite/client", "@cloudflare/workers-types/experimental"],
+    "types": ["node", "vite/client", "@cloudflare/workers-types/experimental"],
     "target": "ES2022",
     "module": "ES2022",
     "moduleResolution": "bundler",
