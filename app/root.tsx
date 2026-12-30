@@ -77,9 +77,17 @@ const KumoLink = forwardRef<
 
 export function Layout({ children }: { children: React.ReactNode }) {
 	return (
-		<html lang="en">
+		<html lang="en" suppressHydrationWarning>
 			<head>
 				<meta charSet="UTF-8" />
+				<script>{`(() => {
+					const dark = matchMedia("(prefers-color-scheme: dark)");
+					const sync = () => {
+						document.documentElement.dataset.mode = dark.matches ? "dark" : "light";
+					};
+					sync();
+					dark.addEventListener("change", sync);
+				})();`}</script>
 				<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 				<link
 					rel="icon"
